@@ -206,6 +206,13 @@ const settleCompletion = async (
 
   switch (completion.state) {
     case "complete": {
+      const calculated = completion.usage.costSource === "calculated";
+      if (calculated) {
+        log.warn(
+          { requestId: input.requestId, provider: input.provider, model: input.model },
+          "provider reported no cost; billed from listing price",
+        );
+      }
       const { billed, attributes } = await priced(discounts, completion.usage.costUsd, log, {
         requestId: input.requestId,
         provider: input.provider,
@@ -216,7 +223,7 @@ const settleCompletion = async (
       const reservation = await billing.finalize({
         requestId: input.requestId,
         actualCostUsd: billed,
-        usageSource: "provider_reported",
+        usageSource: calculated ? "calculated" : "provider_reported",
         providerRequestId,
         request: observation(context, completion, "completed", attributes),
       });

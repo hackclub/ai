@@ -1,3 +1,4 @@
+import type { Usd } from "../../billing/money";
 import {
   type CapturedBody,
   isEventStream,
@@ -7,7 +8,13 @@ import {
 } from "../metered-body";
 import type { MeteredProviderResponse, NormalizedUsage } from "../types";
 import { ServerSentEventParser } from "../sse-parser";
-import { openRouterRequestId, openRouterServedBy, openRouterServedModel, openRouterUsage } from "./usage";
+import {
+  openRouterRequestId,
+  openRouterServedBy,
+  openRouterServedModel,
+  openRouterUsage,
+  openRouterUsageWithFallback,
+} from "./usage";
 
 /**
  * No abort signal: OpenRouter bills a generation even if the client leaves.
@@ -16,9 +23,24 @@ import { openRouterRequestId, openRouterServedBy, openRouterServedModel, openRou
  */
 export type OpenRouterRequest = {
   endpoint: string;
+  /** An explicit path such as `/alpha/decisions`; defaults to `/v1/<endpoint>`. */
+  path?: string;
   body: Record<string, unknown>;
   apiKey: string;
   headers?: HeadersInit;
+  /** Stored for analytics and abuse screening instead of the serialized body. */
+  requestBody?: string;
+  /** Prices reported tokens when OpenRouter omits `usage.cost`. */
+  fallbackCost?: (
+    value: unknown,
+    tokens: { inputTokens: number; outputTokens: number },
+  ) => Usd | null;
+  /**
+   * `default` retries 429/502/503. `decisions` retries only 429 and the
+   * transient in-flight 402, because retrying a decision risked duplicating
+   * work the provider may already have done.
+   */
+  retry?: "default" | "decisions";
 };
 
 export type Fetch = (
@@ -76,13 +98,16 @@ class OpenRouterResponseReader implements UsageReader {
   private readonly parser: ServerSentEventParser | null;
   private readonly hasBody: boolean;
 
+  private readonly fallbackCost: OpenRouterRequest["fallbackCost"];
+
   /**
    * The id is seeded from `X-Generation-Id`, so a request cancelled before
    * any body arrives can still be reconciled; body ids override it.
    */
-  constructor(upstream: Response) {
+  constructor(upstream: Response, fallbackCost?: OpenRouterRequest["fallbackCost"]) {
     this.requestId = upstream.headers.get("x-generation-id") || null;
     this.hasBody = upstream.body !== null;
+    this.fallbackCost = fallbackCost;
     this.parser = isEventStream(upstream.headers)
       ? new ServerSentEventParser(({ data }) => {
           if (data === "[DONE]") return;
@@ -109,9 +134,10 @@ class OpenRouterResponseReader implements UsageReader {
       usage: null,
       providerRequestId: observed.requestId,
       reason: this.reason(body, observed),
-      // A 504 may come back while the generation is still running (and
-      // billed), so the reconciler must look it up rather than close it free.
-      mayStillBeCharged: body.status === 504,
+      // A 504 or Cloudflare's 524 may come back while the generation is
+      // still running (and billed), so the reconciler must look it up rather
+      // than close it free.
+      mayStillBeCharged: body.status === 504 || body.status === 524,
     };
   };
 
@@ -123,7 +149,7 @@ class OpenRouterResponseReader implements UsageReader {
       case "cancelled":
         return typeof end.reason === "string" ? end.reason : "Client cancelled stream";
       case "done":
-        if (body.status === 504) return GATEWAY_TIMEOUT_REASON;
+        if (body.status === 504 || body.status === 524) return GATEWAY_TIMEOUT_REASON;
         if (!this.hasBody) return "Empty response";
         return observed.providerError ?? "OpenRouter response ended without authoritative cost";
     }
@@ -154,7 +180,10 @@ class OpenRouterResponseReader implements UsageReader {
 
   private observeValue(value: unknown) {
     this.requestId = openRouterRequestId(value) ?? this.requestId;
-    this.usage = openRouterUsage(value) ?? this.usage;
+    this.usage =
+      (this.fallbackCost
+        ? openRouterUsageWithFallback(value, this.fallbackCost)
+        : openRouterUsage(value)) ?? this.usage;
     this.servedBy = openRouterServedBy(value) ?? this.servedBy;
     this.servedModel = openRouterServedModel(value) ?? this.servedModel;
     this.error = providerError(value) ?? this.error;
@@ -167,16 +196,25 @@ const MAX_RETRY_AFTER_MS = 10_000;
 /**
  * Delay before retrying a transient refusal, or null to return it as-is.
  * Only refusals sent before any provider accepted the request are retried:
- * 429 and 502/503, and a 402 that OpenRouter marks as its transient
- * in-flight budget. Timeouts and 504s are not, because the first attempt may
- * still be generating (and billed) with no generation id to reconcile.
+ * 429 and, for chat, 502/503, plus a 402 that OpenRouter marks as its
+ * transient in-flight budget. Decisions requests return 502/503 as-is so a
+ * transient upstream failure cannot duplicate a decision. Timeouts and
+ * 504/524 are not retried, because the first attempt may still be generating
+ * (and billed) with no generation id to reconcile.
  */
-const retryDelayMs = async (response: Response, attempt: number): Promise<number | null> => {
+const retryDelayMs = async (
+  response: Response,
+  attempt: number,
+  mode: NonNullable<OpenRouterRequest["retry"]>,
+): Promise<number | null> => {
   const { status } = response;
   if (status === 402) {
     const body = await response.clone().text().catch(() => "");
     if (!body.includes("openrouter_in_flight_budget")) return null;
-  } else if (status !== 429 && status !== 502 && status !== 503) {
+  } else if (
+    status !== 429 &&
+    !(mode === "default" && (status === 502 || status === 503))
+  ) {
     return null;
   }
   const retryAfter = retryAfterMs(response.headers.get("retry-after"));
@@ -219,7 +257,10 @@ export class OpenRouterAdapter {
     headers.set("authorization", `Bearer ${request.apiKey}`);
     headers.set("content-type", "application/json");
 
-    const url = `${this.baseUrl}/v1/${request.endpoint.replace(/^\//, "")}`;
+    const url = request.path
+      ? `${this.baseUrl}${request.path.startsWith("/") ? "" : "/"}${request.path}`
+      : `${this.baseUrl}/v1/${request.endpoint.replace(/^\//, "")}`;
+    const retryMode = request.retry ?? "default";
     // Every attempt runs under the caller's single reservation. Retries
     // happen before the response reaches the client, so none is ever
     // retried after bytes were sent.
@@ -230,11 +271,13 @@ export class OpenRouterAdapter {
         body: requestBody,
       });
       const delay =
-        attempt + 1 < this.maxAttempts ? await retryDelayMs(upstream, attempt) : null;
+        attempt + 1 < this.maxAttempts
+          ? await retryDelayMs(upstream, attempt, retryMode)
+          : null;
       if (delay === null) {
         return meterStreamed(upstream, {
-          requestBody,
-          reader: new OpenRouterResponseReader(upstream),
+          requestBody: request.requestBody ?? requestBody,
+          reader: new OpenRouterResponseReader(upstream, request.fallbackCost),
           // A JSON body is one document parsed whole for usage, bounded by
           // the provider; only event streams are capped for storage.
           maxCapturedBytes: isEventStream(upstream.headers) ? this.maxCapturedBytes : null,

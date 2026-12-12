@@ -21,6 +21,7 @@ import { adminApiRoutes } from "./gateway/admin-api";
 import { keysApiRoutes } from "./gateway/keys-api";
 import { SettlementTracker } from "./gateway/metered-request";
 import { RateLimiter } from "./gateway/rate-limit";
+import { decisionsRoutes } from "./gateway/routes/decisions";
 import { exaRoutes } from "./gateway/routes/exa";
 import { imagesRoutes } from "./gateway/routes/images";
 import { jevRoutes } from "./gateway/routes/jev";
@@ -134,9 +135,20 @@ export const createBackend = (env: Env): Backend => {
     }),
     jevRoutes({
       ...metered,
-      typesafeApiKey: env.typesafeApiKey,
+      openRouterApiKey: env.openRouterApiKey,
+      attributionHeaders,
+      catalog,
+      baseUrl: env.openRouterBaseUrl,
       inputPricePerMillionTokensUsd: env.typesafeInputPricePerMillionUsd,
+    }),
+    decisionsRoutes({
+      ...metered,
+      openRouterApiKey: env.openRouterApiKey,
+      catalog,
+      adapter,
+      baseUrl: env.openRouterBaseUrl,
       maxBodyBytes: env.maxRequestBodyBytes,
+      attributionHeaders,
     }),
     moderationRoutes({
       ...metered,

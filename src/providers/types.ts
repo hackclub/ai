@@ -5,6 +5,11 @@ export type NormalizedUsage = {
   outputTokens: number;
   totalTokens: number;
   costUsd: Usd;
+  /**
+   * How `costUsd` was obtained. `calculated` means the provider reported
+   * tokens but no cost and the gateway priced them from the listing.
+   */
+  costSource?: "provider_reported" | "calculated";
   /** The upstream that served the request, when a router reports it (OpenRouter's `provider`). */
   servedBy?: string;
   /** The model that ran, when a router reports it; differs from the requested one after a fallback. */

@@ -30,10 +30,18 @@ export const jevCost = (body: unknown, pricePerMillion: Usd): Usd | null => {
   return Usd.fromAtoms((pricePerMillion.toAtoms() * BigInt(tokens.inputTokens)) / TOKENS_PER_PRICE_UNIT);
 };
 
-/** `jev/<model>`, preferring the versioned id the response reports over the alias requested. */
+/**
+ * `jev/<model>`, preferring the versioned id the response reports over the
+ * alias requested. OpenRouter returns `typesafe/jev-1.14-...`; the namespace
+ * is dropped so existing dashboard labels keep their shape.
+ */
 export const jevModelLabel = (model: unknown, fallback: unknown = DEFAULT_JEV_MODEL) => {
   const chosen = typeof model === "string" && model ? model : fallback;
-  return `jev/${typeof chosen === "string" && chosen ? chosen : DEFAULT_JEV_MODEL}`;
+  const bare =
+    typeof chosen === "string" && chosen
+      ? chosen.replace(/^~?typesafe\//, "")
+      : DEFAULT_JEV_MODEL;
+  return `jev/${bare}`;
 };
 
 /** The `model` a raw systemone response reports, or null. */

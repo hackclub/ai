@@ -13,18 +13,39 @@ export type JsonProviderOptions = {
   fetch?: Fetch;
   /** Provider-reported cost for a successful response, or null when absent. */
   extractCost: (body: unknown) => Usd | null;
+  /**
+   * A price derived from reported tokens when the provider reports no cost.
+   * Marked `calculated` in settlement rather than `provider_reported`.
+   */
+  fallbackCost?: (body: unknown) => Usd | null;
   extractProviderRequestId?: (body: unknown) => string | null;
   extractTokens?: (body: unknown) => { inputTokens: number; outputTokens: number } | null;
+  /**
+   * Replaces the body stored for analytics and abuse screening. The client
+   * still receives the full upstream body. Used for OCR page text and for
+   * decisions requests whose asset payloads must never be stored.
+   */
+  requestBody?: string;
   /**
    * Replaces the body stored for analytics. The client still receives the
    * full upstream body. Used for OCR, whose page text must not be logged.
    */
   redactResponseBody?: (body: unknown, raw: string) => string;
+  /**
+   * A non-2xx response that may still have been billed upstream (an
+   * OpenRouter 504/524). Kept for reconciliation instead of closing at zero.
+   */
+  mayStillBeCharged?: (status: number) => boolean;
 };
 
 type JsonReadOptions = Pick<
   JsonProviderOptions,
-  "extractCost" | "extractProviderRequestId" | "extractTokens" | "redactResponseBody"
+  | "extractCost"
+  | "fallbackCost"
+  | "extractProviderRequestId"
+  | "extractTokens"
+  | "redactResponseBody"
+  | "mayStillBeCharged"
 >;
 
 /**
@@ -61,13 +82,16 @@ const readJson = (body: CapturedBody, options: JsonReadOptions): UsageVerdict =>
     providerRequestId,
     reason,
     responseBody,
+    mayStillBeCharged: options.mayStillBeCharged?.(body.status) ?? false,
   });
 
   if (body.status < 200 || body.status >= 300) {
     return withoutUsage(`Provider responded with HTTP ${body.status}`);
   }
   if (parseFailed) return withoutUsage("Provider returned a non-JSON response");
-  const cost = options.extractCost(parsed);
+  const reported = options.extractCost(parsed);
+  const calculated = reported ? null : (options.fallbackCost?.(parsed) ?? null);
+  const cost = reported ?? calculated;
   if (!cost) return withoutUsage("Provider response did not report a cost");
   const tokens = options.extractTokens?.(parsed) ?? { inputTokens: 0, outputTokens: 0 };
   return {
@@ -76,6 +100,7 @@ const readJson = (body: CapturedBody, options: JsonReadOptions): UsageVerdict =>
       outputTokens: tokens.outputTokens,
       totalTokens: tokens.inputTokens + tokens.outputTokens,
       costUsd: cost,
+      ...(calculated ? { costSource: "calculated" as const } : {}),
     },
     providerRequestId,
     responseBody,
@@ -85,10 +110,10 @@ const readJson = (body: CapturedBody, options: JsonReadOptions): UsageVerdict =>
 /** Buffers a JSON provider response and derives its billing outcome. */
 export async function meterJsonResponse(
   upstream: Response,
-  options: Pick<JsonProviderOptions, "init"> & JsonReadOptions,
+  options: Pick<JsonProviderOptions, "init" | "requestBody"> & JsonReadOptions,
 ): Promise<MeteredProviderResponse> {
   return meterBuffered(upstream, {
-    requestBody: options.init.body,
+    requestBody: options.requestBody ?? options.init.body,
     reader: { read: (body) => readJson(body, options) },
     headers: "forwardable",
   });

@@ -1,13 +1,15 @@
 import { memoAsync } from "../cache/memo-async";
 import { Usd } from "../billing/money";
 
-export type ModelKind = "language" | "embedding";
+export type ModelKind = "language" | "embedding" | "decisions";
 
 /** The subset of OpenRouter's model listing the gateway relies on. */
 export type OpenRouterModel = {
   id: string;
   canonical_slug?: string;
   name?: string;
+  description?: string;
+  created?: number;
   context_length?: number;
   pricing?: {
     prompt?: string;
@@ -125,7 +127,12 @@ export class ModelCatalog {
   }
 
   private async refresh(kind: ModelKind): Promise<OpenRouterModel[]> {
-    const path = kind === "embedding" ? "/v1/embeddings/models" : "/v1/models";
+    const path =
+      kind === "embedding"
+        ? "/v1/embeddings/models"
+        : kind === "decisions"
+          ? "/v1/models?output_modalities=decisions"
+          : "/v1/models";
     const response = await this.fetchImplementation(
       `${this.options.baseUrl.replace(/\/$/, "")}${path}`,
       {
