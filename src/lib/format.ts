@@ -78,6 +78,16 @@ export function formatPerMillion(pricePerToken?: string): string {
   return `$${price.toFixed(2)}`;
 }
 
+/** Per-request price from OpenRouter, shown in dollars per request. */
+export function formatPerRequest(pricePerRequest?: string): string {
+  if (!pricePerRequest) return "N/A";
+  const price = Number.parseFloat(pricePerRequest);
+  if (Number.isNaN(price)) return "N/A";
+  if (price === 0) return "Free";
+  if (price < 0.01) return `$${price.toFixed(4)}`;
+  return `$${price.toFixed(2)}`;
+}
+
 /** A per-token price string less `percentOff` percent, for display only. */
 export const discountedPrice = (pricePerToken: string | undefined, percentOff: string) => {
   if (!pricePerToken) return pricePerToken;

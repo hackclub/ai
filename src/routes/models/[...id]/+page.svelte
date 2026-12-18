@@ -4,7 +4,7 @@
   import { Button } from "#lib/components/ui/button/index.ts";
   import CodeBlock from "#lib/components/code-block.svelte";
   import CopyButton from "#lib/components/copy-button.svelte";
-  import { discountedPrice, formatFullTime, formatModality, formatPerMillion, providerName, stripMarkdownLinks } from "#lib/format.ts";
+  import { discountedPrice, formatFullTime, formatModality, formatPerMillion, formatPerRequest, providerName, stripMarkdownLinks } from "#lib/format.ts";
 
   let { data } = $props();
 
@@ -38,20 +38,28 @@
     ),
   );
 
-  const price = (pricePerToken: string | undefined) => {
-    if (!modelDiscount) return { value: formatPerMillion(pricePerToken), was: null };
-    const full = formatPerMillion(pricePerToken);
-    const value = formatPerMillion(discountedPrice(pricePerToken, modelDiscount.percentOff));
+  const price = (format: (raw?: string) => string, raw: string | undefined) => {
+    if (!modelDiscount) return { value: format(raw), was: null };
+    const full = format(raw);
+    const value = format(discountedPrice(raw, modelDiscount.percentOff));
     return { value, was: value === full ? null : full };
   };
-  const input = $derived(price(model.pricing?.prompt));
-  const output = $derived(price(model.pricing?.completion));
+  const input = $derived(price(formatPerMillion, model.pricing?.prompt));
+  const output = $derived(price(formatPerMillion, model.pricing?.completion));
+  const request = $derived(price(formatPerRequest, model.pricing?.request));
+  /** Models that charge per request (not per token) need that price shown explicitly. */
+  const requestFact = $derived(
+    model.pricing?.request && Number(model.pricing.request) > 0
+      ? [{ label: "Request price", value: request.value, was: request.was, note: "per request" }]
+      : [],
+  );
 
   const facts = $derived(
     modelType === "embedding"
       ? [
           { label: "Context window", value: model.context_length ? model.context_length.toLocaleString() : "N/A", note: "tokens" },
           { label: "Input price", value: input.value, was: input.was, note: "per 1M tokens" },
+          ...requestFact,
           { label: "Modality", value: formatModality(model) },
           { label: "Tokenizer", value: model.architecture?.tokenizer || "Unknown" },
         ]
@@ -59,6 +67,7 @@
           { label: "Context window", value: model.context_length ? model.context_length.toLocaleString() : "N/A", note: "tokens" },
           { label: "Input price", value: input.value, was: input.was, note: "per 1M tokens" },
           { label: "Output price", value: output.value, was: output.was, note: "per 1M tokens" },
+          ...requestFact,
           { label: "Max output", value: maxOutput, note: "tokens" },
         ],
   );
@@ -110,7 +119,7 @@
     </div>
   {/if}
 
-  <dl class="mt-8 grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border lg:grid-cols-4">
+  <dl class="mt-8 grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border {facts.length > 4 ? 'lg:grid-cols-5' : 'lg:grid-cols-4'}">
     {#each facts as fact (fact.label)}
       <div class="bg-card flex flex-col gap-1 px-4 py-4 sm:px-5">
         <dt class="text-muted-foreground text-xs font-medium">{fact.label}</dt>
