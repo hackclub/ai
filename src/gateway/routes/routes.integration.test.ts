@@ -60,6 +60,30 @@ describe("provider routes with PostgreSQL", () => {
     expect(row?.actual_cost_usd).toBe("0.005000000000");
   });
 
+  test.each([
+    ["search", { query: "six seven mango" }, 402, "NO_MORE_CREDITS"],
+    ["answer", { query: "six seven mango", stream: true }, 402, "NO_MORE_CREDITS"],
+    ["search", { query: "six seven mango" }, 401, "INVALID_API_KEY"],
+  ])("exa: %s %j does not blame the caller when Exa answers %i", async (endpoint, body, status, tag) => {
+    const account = await createTestAccount(sql, `exa-${endpoint}-${status}`);
+    const app = exaRoutes({ sql, billing, settlements, enforceIdv: false, fetch: fakeFetch, exaApiKey: "exa-key" });
+    nextResponse = () => Response.json({ error: "Exa's own message", tag }, { status });
+    const response = await app.handle(
+      post(`/proxy/v1/exa/${endpoint}`, body, { authorization: `Bearer ${account.apiKey}` }),
+    );
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      error: "Exa is unavailable because of a problem with Hack Club AI's Exa account, not with your key or spending limit.",
+    });
+
+    await settled();
+    const record = await onlyBillingRecord(sql, account.accountId);
+    expect(response.headers.get("x-request-id")).toBe(record.requestId);
+    expect(record).toMatchObject({ state: "finalized", actualCostUsd: "0.000000000000" });
+    // Exa's real answer stays visible to whoever has to fix it.
+    expect(record.event).toMatchObject({ http_status: status, response_body: JSON.stringify({ error: "Exa's own message", tag }) });
+  });
+
   test("ocr: redacts analytics and bills per page", async () => {
     const app = ocrRoutes({
       sql,
