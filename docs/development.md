@@ -110,8 +110,9 @@ streaming and cancellation behave exactly as in the standalone API.
 
 Requests authenticate with `Authorization: Bearer sk-hc-v1-...`. Bodies pass
 through to the provider unchanged apart from `user` and `usage.include`.
-Errors are `{ "error": "message" }`, with `429` when the account's funding or
-a limit policy cannot cover the reservation. Allowlists apply only to
+Errors are `{ "error": "message" }`, with `402` when the account's funding
+cannot cover the reservation, `429` when a limit policy cannot, and `503` when
+Exa refuses our own account. Allowlists apply only to
 `/images/generations` (`ALLOWED_IMAGE_MODELS`) and `/replicate/*`
 (`src/config/replicate-models.ts`).
 

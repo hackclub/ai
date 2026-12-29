@@ -50,7 +50,7 @@ export const exaRoutes = (deps: ExaRouteDependencies) => {
     const url = `${baseUrl}/${endpoint}`;
     const headers = { "content-type": "application/json", "x-api-key": deps.exaApiKey };
 
-    const { metered } = await runProviderRoute(deps, request, principal, {
+    const { metered, requestId } = await runProviderRoute(deps, request, principal, {
       provider: EXA,
       endpoint: label,
       model: label,
@@ -75,6 +75,15 @@ export const exaRoutes = (deps: ExaRouteDependencies) => {
               extractProviderRequestId: exaRequestId,
             }),
     });
+    // These are about our Exa account (rejected key, no credits). Passed on
+    // as they are, they read as the caller's own bad key or spending limit.
+    if (metered.response.status === 401 || metered.response.status === 402) {
+      throw new HttpError(
+        503,
+        "Exa is unavailable because of a problem with Hack Club AI's Exa account, not with your key or spending limit.",
+        { "x-request-id": requestId },
+      );
+    }
     return metered.response;
   };
 
